@@ -204,6 +204,20 @@ def test_conflict_replacement_cannot_consume_a_unit_reserved_for_another_channel
     assert_snapshot_matches_events(conn)
 
 
+def test_each_cancelled_order_gets_a_draft_offer_with_a_similar_substitute(conn):
+    process_event(conn, evt(channel="website", sku="TIN-8IN", order="WEB-FIRST", price=2000), CFG)
+    process_event(conn, evt(channel="amazon", sku="TIN-8IN", order="AMZ-LATE", price=300), CFG)
+    rows = conn.execute(
+        """SELECT o.order_id, o.status, s.sku, o.message FROM offers o
+           JOIN conflicts c ON c.id = o.conflict_id LEFT JOIN products s ON s.id = o.substitute_product_id"""
+    ).fetchall()
+    assert len(rows) == 1
+    order_id, status, substitute, message = rows[0]
+    # Same TIN family, nearest cost (210 vs 240), and in stock.
+    assert (order_id, status, substitute) == ("AMZ-LATE", "draft", "TIN-LOAF")
+    assert "AMZ-LATE" in message and "TIN-LOAF" in message
+
+
 def test_reservation_never_cancels_more_of_its_own_channel_than_no_reservation(conn):
     conn.execute(
         """WITH added AS (

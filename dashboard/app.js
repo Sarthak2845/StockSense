@@ -13,6 +13,10 @@ const dirty = new Set();
 let refreshTimer;
 let reconnectTimer;
 let restockKey;
+let travelAt = null;
+let travelSpan = null;
+const VIEWS = ["stock", "conflicts", "offers", "drifts", "profit", "suggestions", "whatif", "ask"];
+const OWNER_ONLY = new Set(["offers", "profit", "suggestions", "whatif"]);
 
 function element(tag, value, className) {
   const node = document.createElement(tag);
@@ -41,10 +45,10 @@ async function api(path, { body, key, method = body ? "POST" : "GET" } = {}) {
 }
 
 function showView() {
-  const allowed = session?.role === "owner" ? ["stock", "conflicts", "suggestions", "whatif", "ask"] : ["stock", "conflicts", "ask"];
+  const allowed = VIEWS.filter((id) => session?.role === "owner" || !OWNER_ONLY.has(id));
   const fragment = location.hash.slice(1);
   const view = allowed.includes(fragment) ? fragment : "stock";
-  for (const id of ["stock", "conflicts", "suggestions", "whatif", "ask"]) byId(id).hidden = id !== view;
+  for (const id of VIEWS) byId(id).hidden = id !== view;
   for (const link of document.querySelectorAll("nav a")) {
     if (link.hash === "#" + view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -64,12 +68,17 @@ function signOut(message = "") {
   dirty.clear();
   selected = null;
   restockKey = undefined;
+  travelAt = null;
+  travelSpan = null;
   byId("restock").reset();
   byId("product-detail").hidden = true;
-  for (const id of ["product-rows", "conflict-list", "suggestion-list", "events", "whatif-result", "ask-answers"]) {
+  byId("alerts").hidden = true;
+  for (const id of ["product-rows", "conflict-list", "suggestion-list", "events", "whatif-result", "ask-answers",
+    "alert-list", "offer-list", "drift-list", "drift-summary", "profit-totals", "profit-table", "customer-table",
+    "travel-result"]) {
     byId(id).replaceChildren();
   }
-  for (const id of ["whatif-form", "ask-form"]) byId(id).reset();
+  for (const id of ["whatif-form", "ask-form", "profit-form"]) byId(id).reset();
   byId("workspace").hidden = true;
   byId("logout").hidden = true;
   byId("connection").hidden = true;
@@ -90,14 +99,18 @@ function connect() {
     const message = JSON.parse(event.data);
     if (message.type === "ready") {
       byId("connection").textContent = "Live updates";
-      enqueue("stock", "conflicts", "suggestions", "timeline");
+      enqueue("stock", "conflicts", "suggestions", "timeline", "drifts", "offers", "profit");
     } else if (message.type === "stock_changed") {
-      enqueue("stock");
+      enqueue("stock", "profit");
       if (selected?.id === message.product_id) enqueue("timeline");
     } else if (message.type === "conflict") {
-      enqueue("conflicts");
+      enqueue("conflicts", "offers");
     } else if (message.type === "suggestion") {
       enqueue("suggestions");
+    } else if (message.type === "drift") {
+      enqueue("drifts");
+    } else if (message.type === "offer") {
+      enqueue("offers");
     }
   });
   current.addEventListener("close", (event) => {
@@ -152,6 +165,8 @@ async function stock() {
       if (selected?.id !== product.id) {
         byId("restock").reset();
         restockKey = undefined;
+        travelAt = null;
+        travelSpan = null;
       }
       selected = product;
       for (const item of byId("product-rows").querySelectorAll("button")) {
@@ -170,26 +185,68 @@ async function stock() {
       onHand.className = "low-stock";
       onHand.append(element("div", "Low stock", "meta"));
     }
-    row.append(cell, onHand, element("td", product.available),
+    const cover = element("td", product.days_cover === null ? "—" : product.days_cover.toFixed(1));
+    if (product.alert && !product.low_stock) cover.className = "low-stock";
+    row.append(cell, onHand, cover, element("td", product.available),
       ...channels.map((channel) => element("td", product.channels?.[channel] ?? "—")));
     return row;
   });
   if (!rows.length) {
     const row = element("tr");
     const cell = element("td", "No products in the catalog.");
-    cell.colSpan = 7;
+    cell.colSpan = 8;
     row.append(cell);
     rows.push(row);
   }
   byId("product-rows").replaceChildren(...rows);
+  const alerts = data.filter((product) => product.alert);
+  byId("alert-list").replaceChildren(...alerts.map((product) =>
+    element("li", product.sku + " " + product.name + ": " + product.alert + " (" + product.on_hand + " on hand)")));
+  byId("alerts").hidden = !alerts.length;
   if (focus) byId("product-rows").querySelector('[data-product="' + focus + '"]')?.focus({ preventScroll: true });
+}
+
+function localInput(moment) {
+  const shifted = new Date(moment.getTime() - moment.getTimezoneOffset() * 60000);
+  return shifted.toISOString().slice(0, 16);
+}
+
+function syncTravelControls() {
+  if (!travelSpan) return;
+  const range = byId("travel-range");
+  const width = Math.max(travelSpan.last - travelSpan.first, 1);
+  range.value = travelAt ? Math.round(((travelAt - travelSpan.first) / width) * 1000) : 1000;
+  const at = byId("travel-at");
+  at.min = localInput(travelSpan.first);
+  at.max = localInput(travelSpan.last);
+  if (document.activeElement !== at) at.value = localInput(travelAt || travelSpan.last);
+}
+
+function travelTo(moment) {
+  if (!travelSpan) return;
+  const clamped = new Date(Math.min(Math.max(moment, travelSpan.first), Date.now()));
+  travelAt = Date.now() - clamped < 60000 ? null : clamped;
+  syncTravelControls();
+  enqueue("timeline");
 }
 
 async function timeline() {
   if (!selected) return;
   const product = selected;
-  const data = await api("/products/" + product.id + "/events");
-  if (selected !== product) return;
+  const moment = travelAt;
+  const at = moment ? "?at=" + encodeURIComponent(moment.toISOString()) : "";
+  const to = moment ? "?to=" + encodeURIComponent(moment.toISOString()) : "";
+  const [data, past] = await Promise.all([
+    api("/products/" + product.id + "/events" + to),
+    api("/products/" + product.id + "/stock" + at),
+  ]);
+  if (selected !== product || travelAt !== moment) return;
+  if (data.first_recorded_at) {
+    travelSpan = { first: new Date(data.first_recorded_at), last: new Date() };
+    syncTravelControls();
+  }
+  byId("travel-result").textContent = (moment ? "Stock at " + date.format(moment) : "Stock now") + ": " +
+    past.stock + " units, from " + past.events_counted + (past.events_counted === 1 ? " event" : " events");
   const rows = data.events.map((event) => {
     const article = element("article", undefined, "entry");
     article.append(element("strong", event.type + "  " + (event.quantity > 0 ? "+" : "") + event.quantity));
@@ -337,7 +394,124 @@ function chatAnswer(question, language, data) {
   byId("ask-answers").prepend(item);
 }
 
-const loaders = { stock, timeline, conflicts, suggestions, whatif };
+function dataTable(headers, rows) {
+  const region = element("div", undefined, "table-region");
+  const table = element("table");
+  const head = table.createTHead().insertRow();
+  for (const label of headers) {
+    const header = element("th", label);
+    header.scope = "col";
+    head.append(header);
+  }
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) row.append(element("td", value));
+  }
+  if (!rows.length) {
+    const cell = element("td", "Nothing recorded in this period.");
+    cell.colSpan = headers.length;
+    body.insertRow().append(cell);
+  }
+  region.append(table);
+  return region;
+}
+
+const rupees = (value) => money.format(Number(value));
+
+async function drifts() {
+  const data = await api("/drifts");
+  const rows = data.map((item) => {
+    const article = element("article", undefined, "entry");
+    const difference = item.theirs - item.ours;
+    article.append(
+      element("strong", item.sku + " on " + item.channel),
+      element("p", item.channel + " shows " + item.theirs + ", StockSense says " + item.ours + " (" +
+        (difference > 0 ? "+" : "") + difference + ")", "drift-numbers"),
+      element("p", "Detected " + date.format(new Date(item.detected_at)), "meta"),
+    );
+    if (session?.role === "owner") {
+      const button = element("button", "Push " + item.ours + " to " + item.channel, "primary");
+      button.type = "button";
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          const result = await api("/drifts/" + item.id + "/fix", { method: "POST" });
+          byId("drift-summary").textContent = "Pushed " + result.pushed + " to " + result.channel + ".";
+          enqueue("drifts");
+        } catch (error) {
+          if (session) feedback(error.message);
+          button.disabled = false;
+        }
+      });
+      article.append(element("div", undefined, "actions"));
+      article.lastChild.append(button);
+    }
+    return article;
+  });
+  byId("drift-list").replaceChildren(...(rows.length ? rows : [element("p", "Every channel matches StockSense.")]));
+}
+
+async function offers() {
+  if (session?.role !== "owner") return;
+  const data = await api("/offers");
+  const rows = data.map((item) => {
+    const article = element("article", undefined, "entry");
+    const actions = element("div", undefined, "actions");
+    for (const [action, label] of [["approve", "Approve draft"], ["discard", "Discard"]]) {
+      const button = element("button", label, action === "approve" ? "primary" : "");
+      button.type = "button";
+      button.addEventListener("click", async () => {
+        for (const control of actions.children) control.disabled = true;
+        try {
+          await api("/offers/" + item.id + "/" + action, { method: "POST" });
+          enqueue("offers");
+        } catch (error) {
+          if (session) feedback(error.message);
+          for (const control of actions.children) control.disabled = false;
+        }
+      });
+      actions.append(button);
+    }
+    const offer = item.substitute_sku ? "Substitute " + item.substitute_sku :
+      item.restock_eta ? "Back in stock by " + item.restock_eta : "Notify on restock";
+    const heading = element("strong", (item.order_id || "Order") + " / " + item.sku);
+    heading.append(element("span", offer, "badge"));
+    article.append(heading, element("p", item.message),
+      element("p", item.channel + " / conflict " + item.conflict_id + " / " + date.format(new Date(item.created_at)), "meta"),
+      actions);
+    return article;
+  });
+  byId("offer-list").replaceChildren(...(rows.length ? rows : [element("p", "No drafts waiting for approval.")]));
+}
+
+async function profit() {
+  if (session?.role !== "owner") return;
+  const form = byId("profit-form");
+  const group = form.elements.group.value;
+  const days = form.elements.days.value;
+  const [data, customers] = await Promise.all([
+    api("/analytics/profit?group=" + group + "&days=" + days),
+    api("/analytics/customers?days=" + days),
+  ]);
+  const stats = [["Kept orders", data.totals.orders], ["Units sold", data.totals.units],
+    ["Revenue", rupees(data.totals.revenue)], ["Margin", rupees(data.totals.margin)]];
+  byId("profit-totals").replaceChildren(...stats.map(([label, value]) => {
+    const box = element("div", label, "stat");
+    box.prepend(element("strong", value));
+    return box;
+  }));
+  byId("profit-table").replaceChildren(group === "channel"
+    ? dataTable(["Channel", "Orders", "Units", "Revenue", "Margin"],
+      data.rows.map((row) => [row.name, row.orders, row.units, rupees(row.revenue), rupees(row.margin)]))
+    : dataTable(["Order", "Channel", "Products", "Units", "Revenue", "Margin"],
+      data.rows.map((row) => [row.order_id, row.channel, row.skus.join(", "), row.units, rupees(row.revenue),
+        rupees(row.margin)])));
+  byId("customer-table").replaceChildren(dataTable(["Customer", "Channel", "Lifetime value", "Orders here", "Margin here"],
+    customers.map((row) => [row.customer, row.channel, rupees(row.lifetime_value), row.orders, rupees(row.margin)])));
+}
+
+const loaders = { stock, timeline, conflicts, suggestions, whatif, drifts, offers, profit };
 
 byId("login").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -355,6 +529,9 @@ byId("login").addEventListener("submit", async (event) => {
     byId("suggestions-link").hidden = session.role !== "owner";
     byId("whatif-link").hidden = session.role !== "owner";
     byId("restock").hidden = session.role !== "owner";
+    byId("offers-link").hidden = session.role !== "owner";
+    byId("profit-link").hidden = session.role !== "owner";
+    byId("drift-check").hidden = session.role !== "owner";
     showView();
     connect();
   } catch (error) {
@@ -390,6 +567,38 @@ byId("restock").addEventListener("submit", async (event) => {
   }
 });
 byId("logout").addEventListener("click", () => signOut());
+
+byId("travel-range").addEventListener("input", (event) => {
+  if (!travelSpan) return;
+  const share = Number(event.target.value) / 1000;
+  travelSpan.last = new Date();
+  travelTo(new Date(travelSpan.first.getTime() + share * (travelSpan.last - travelSpan.first)));
+});
+byId("travel-at").addEventListener("change", (event) => {
+  if (event.target.value) travelTo(new Date(event.target.value));
+});
+byId("travel-now").addEventListener("click", () => {
+  travelAt = null;
+  syncTravelControls();
+  enqueue("timeline");
+});
+byId("profit-form").addEventListener("change", () => enqueue("profit"));
+byId("drift-check").addEventListener("click", async (event) => {
+  const button = event.target;
+  button.disabled = true;
+  byId("drift-summary").textContent = "Checking every channel…";
+  try {
+    const result = await api("/drifts/check", { method: "POST" });
+    byId("drift-summary").textContent = "Checked " + result.checked + " listings: " + result.new_drifts +
+      " new differences, " + result.open_drifts + " open" +
+      (result.unreachable_channels.length ? ". Unreachable: " + result.unreachable_channels.join(", ") : ".");
+    enqueue("drifts");
+  } catch (error) {
+    if (session) byId("drift-summary").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 window.addEventListener("hashchange", showView);
 
 byId("whatif-form").addEventListener("submit", async (event) => {

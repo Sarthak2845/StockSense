@@ -10,6 +10,7 @@ See the [Project Explainer](PROJECT_IMPLEMENTATION.md) for architecture, configu
 - **Phase 1 (event log and intake), done:** [intake/](intake/) (Node), [processor/](processor/) (Python worker with row locking and conflict scoring) and [api/](api/) (FastAPI) run in Docker Compose.
 - **Implemented for verification:** crash and race gates, owner and staff login, restock, live dashboard and channel stock delivery, and allocation suggestions.
 - **Inventory intelligence:** owner-only what-if comparison and a sourced English, Hindi, and Marathi assistant. See the [optional assistant setup](PROJECT_IMPLEMENTATION.md#assistant-profile).
+- **Dashboard and reconciliation:** low-stock alerts from 7-day sales speed, a time-travel slider, profit per channel and order with top customers, channel reconciliation with one-click drift fixes, and soft-cancel offer drafts. See the [prototype demo](docs/prototype-demo.md).
 
 Remaining work is tracked as GitHub issues, grouped by phase milestones.
 
@@ -22,6 +23,8 @@ cp .env.example .env          # then change the passwords (URL-safe characters o
 docker compose up -d --build --wait
 docker compose ps
 ```
+
+For a demo, set `DEMO_DATA=true` in `.env` before the first start. It loads two weeks of sales history and a suggestion sample into a fresh database, so profit, alerts and time travel have something to show. Walk through the features with the [prototype demo](docs/prototype-demo.md).
 
 Run the Phase 1 gate (100 signed sales through all 4 channels, then check every number):
 
@@ -56,10 +59,10 @@ Look at the results:
 | Service | Host address | Notes |
 | --- | --- | --- |
 | intake | `127.0.0.1:8080` | `POST /webhooks/{amazon,flipkart,website}`, `POST /pos/sale`, `GET /health` |
-| api | `127.0.0.1:8000` | `GET /products`, `/products/{id}/events`, `/products/{id}/stock?at=`, `/conflicts` |
+| api | `127.0.0.1:8000` | dashboard; `/products`, `/conflicts`, `/drifts`, `/offers`, `/analytics/profit`, `/analytics/customers`; full list at `/docs` |
 | processor | none | consumes the `events` queue |
 | channels | `127.0.0.1:8010` | simulates each channel's stock and chaos scenarios |
-| notifier and suggestions | none | channel stock delivery and daily allocation replay |
+| notifier, suggestions and reconcile | none | channel stock delivery, daily allocation replay, and the channel stock check |
 | postgres | `127.0.0.1:5432` | db/user from `.env` |
 | redis | `127.0.0.1:6379` | password from `.env` |
 | rabbitmq | `127.0.0.1:5672`, UI `:15672` | user from `.env` |

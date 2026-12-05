@@ -19,4 +19,9 @@ fi
 
 if [ "${SEED_DATA:-true}" = "true" ]; then
   run_sql /db/seed.sql
+  # Optional demo data: two weeks of sales and the replay sample for suggestions.
+  if [ "${DEMO_DATA:-false}" = "true" ]; then
+    run_sql /db/demo_history.sql
+    run_sql /db/demo_suggestions.sql
+  fi
 fi
