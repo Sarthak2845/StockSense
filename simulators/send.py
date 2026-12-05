@@ -128,20 +128,15 @@ class Sender:
 
 def run_load(args, sender: Sender, run: str) -> collections.Counter:
     rng = random.Random(args.seed)
-    plan = []
+    plan, unique_per_sku = [], collections.Counter()
+    duplicate_indices = set(rng.sample(range(1, args.count + 1), round(args.count * args.duplicates)))
     for n in range(1, args.count + 1):
         channel = rng.choice(CHANNELS)
         sku = rng.choice(args.skus)
         plan.append((channel, *build_sale(channel, run, n, sku, rng.randint(1, 50))))
-        if rng.random() < args.duplicates:   # chaos: resend the exact same webhook
+        unique_per_sku[sku] += 1
+        if n in duplicate_indices:
             plan.append(plan[-1])
-    unique_per_sku = collections.Counter()
-    seen = set()
-    for ch, path, body in plan:
-        key = id(body)
-        if key not in seen:
-            seen.add(key)
-            unique_per_sku[_sku_of(body)] += 1
 
     interval = 1.0 / args.rate if args.rate > 0 else 0
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -161,12 +156,14 @@ def run_race(args, sender: Sender, run: str) -> None:
     barrier = threading.Barrier(len(CHANNELS))
     rng = random.Random(args.seed)
 
-    def fire(i, ch):
-        path, body = build_sale(ch, run, i, args.race, rng.randint(1, 50))
+    plan = [(ch, *build_sale(ch, run, i, args.race, rng.randint(1, 50)))
+            for i, ch in enumerate(CHANNELS, 1)]
+
+    def fire(ch, path, body):
         barrier.wait()
         sender.send(ch, path, body)
 
-    threads = [threading.Thread(target=fire, args=(i, ch)) for i, ch in enumerate(CHANNELS, 1)]
+    threads = [threading.Thread(target=fire, args=request) for request in plan]
     for t in threads:
         t.start()
     for t in threads:
@@ -174,28 +171,23 @@ def run_race(args, sender: Sender, run: str) -> None:
     print(f"race: {len(CHANNELS)} channels sold {args.race} at the same instant")
 
 
-def _sku_of(body: dict) -> str:
-    if "Payload" in body:
-        return body["Payload"]["OrderItems"][0]["SellerSKU"]
-    if "attributes" in body:
-        return body["attributes"]["sku"]
-    if "order" in body:
-        return body["order"]["line_items"][0]["sku"]
-    return body["sku"]
-
-
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--url", default="http://127.0.0.1:8080", help="intake base URL (127.0.0.1, not localhost: on Windows localhost tries IPv6 first and adds ~2 s)")
     p.add_argument("--count", type=int, default=100, help="unique sales to send")
     p.add_argument("--rate", type=float, default=50, help="requests per second (0 = as fast as possible)")
-    p.add_argument("--duplicates", type=float, default=0.0, help="probability of resending each webhook")
+    p.add_argument("--duplicates", type=float, default=0.0, help="fraction of unique webhooks to resend")
     p.add_argument("--skus", nargs="+", default=SKUS)
     p.add_argument("--race", metavar="SKU", help="fire a last-unit race for this SKU instead of a load run")
     p.add_argument("--workers", type=int, default=32)
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--run-id", default=None)
     args = p.parse_args()
+    unknown = set([args.race] if args.race else args.skus) - PRICES.keys()
+    if unknown:
+        p.error("Unknown demo SKU: " + ", ".join(sorted(unknown)))
+    if args.count < 1 or args.workers < 1 or args.rate < 0 or not 0 <= args.duplicates <= 1:
+        p.error("Use a positive count and worker count, a nonnegative rate, and duplicates from 0 to 1.")
 
     run = args.run_id or f"r{uuid.uuid4().hex[:6]}"
     sender = Sender(args.url, load_env())

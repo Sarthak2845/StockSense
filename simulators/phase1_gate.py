@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,6 +51,35 @@ def run_events(env, run: str, type_: str) -> int:
         WHERE type = '{type_}' AND (external_event_id LIKE '%{run}%' OR order_id LIKE '%{run}%')""")[0][0])
 
 
+def compose(*args, capture=False):
+    return subprocess.run(["docker", "compose", *args], cwd=REPO, check=True,
+                          capture_output=capture, text=True, timeout=60).stdout
+
+
+def send_during_crash(load_args, sender, run):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        traffic = pool.submit(send.run_load, load_args, sender, run)
+        deadline = time.monotonic() + 20
+        while sender.statuses.get(202, 0) < 10:
+            if traffic.done() or time.monotonic() >= deadline:
+                raise RuntimeError("Could not confirm 10 accepted sales before crashing the workers")
+            time.sleep(0.05)
+        try:
+            compose("kill", "processor")
+            if traffic.done():
+                raise RuntimeError("Traffic completed before the workers were killed; lower --rate")
+            before = sender.statuses.get(202, 0)
+            deadline = time.monotonic() + 5
+            while sender.statuses.get(202, 0) < before + 10:
+                if traffic.done() or time.monotonic() >= deadline:
+                    raise RuntimeError("Could not confirm traffic while the workers were down")
+                time.sleep(0.05)
+            print("Crash gate: 10+ additional sales accepted with the workers stopped.")
+        finally:
+            compose("start", "processor")
+        return traffic.result()
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--url", default=None, help="intake base URL (default http://127.0.0.1:$INTAKE_PORT)")
@@ -59,7 +89,12 @@ def main() -> int:
     p.add_argument("--skus", nargs="+", default=GATE_SKUS)
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--timeout", type=float, default=60, help="seconds to wait for the queue to drain")
+    p.add_argument("--crash", action="store_true", help="kill and restart all processor replicas during traffic")
     args = p.parse_args()
+    if args.count < 1 or not 0 <= args.duplicates <= 1 or args.rate < 0 or args.timeout <= 0:
+        p.error("Use a positive count and timeout, a nonnegative rate, and a duplicate ratio from 0 to 1.")
+    if args.crash and (args.count < 30 or not 0 < args.rate < args.count / 5):
+        p.error("The crash gate needs at least 30 sales and more than five seconds of paced traffic.")
 
     env = send.load_env()
     url = args.url or f"http://127.0.0.1:{env.get('INTAKE_PORT', '8080')}"
@@ -70,7 +105,7 @@ def main() -> int:
     load_args = argparse.Namespace(count=args.count, rate=args.rate, duplicates=args.duplicates,
                                    skus=args.skus, seed=args.seed, workers=32)
     t0 = time.perf_counter()
-    sold = send.run_load(load_args, sender, run)
+    sold = send_during_crash(load_args, sender, run) if args.crash else send.run_load(load_args, sender, run)
     sent_at = time.perf_counter()
 
     # Wait until every sale is in the event log.
@@ -97,12 +132,14 @@ def main() -> int:
         stock_rows.append((sku, before[sku], sold[sku], expected, after[sku], expected == after[sku]))
 
     dupes_sent = sum(sender.statuses.values()) - args.count
+    expected_duplicates = round(args.count * args.duplicates)
     accepted = sender.statuses.get(202, 0)
     duplicate_replies = sender.statuses.get(200, 0)
 
     checks = [
         ("every unique sale accepted (202)", accepted == args.count, f"{accepted} of {args.count}"),
-        ("every resend answered as duplicate (200)", duplicate_replies == dupes_sent, f"{duplicate_replies} of {dupes_sent}"),
+        ("every resend answered as duplicate (200)",
+         duplicate_replies == dupes_sent == expected_duplicates, f"{duplicate_replies} of {expected_duplicates}"),
         ("sales sent = sale events stored", stored == args.count, f"{stored} of {args.count}"),
         ("oversold sales became conflicts", cancels == expected_cancels, f"{cancels} cancels, expected {expected_cancels}"),
         ("stock correct for every SKU", all(r[-1] for r in stock_rows), ""),
@@ -125,7 +162,7 @@ def main() -> int:
         print(f"webhook latency ms: p50={lat[len(lat) // 2]:.1f} p95={lat[max(int(len(lat) * 0.95) - 1, 0)]:.1f}")
 
     passed = all(ok for _, ok, _ in checks)
-    print("\nPHASE 1 GATE:", "PASSED" if passed else "FAILED")
+    print("\n" + ("PHASE 2 CRASH GATE:" if args.crash else "PHASE 1 GATE:"), "PASSED" if passed else "FAILED")
     return 0 if passed else 1
 
 

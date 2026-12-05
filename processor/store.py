@@ -66,7 +66,9 @@ def process_event(conn: psycopg.Connection, evt: dict, cfg: ScoringConfig) -> Ou
             status = "noop" if units == 0 else "applied"
             return Outcome(status, product_id, evt["sku"], event_id, on_hand, note=note)
 
-        available = on_hand - _reserved_for_others(cur, product_id, evt["channel"], on_hand)
+        reserves = _reserved_for_others(cur, product_id, evt["channel"])
+        held = sum(reserves.values())
+        available = on_hand - held
         if available >= units:
             on_hand = _update_stock(cur, product_id, -units, event_id)
             return Outcome("applied", product_id, evt["sku"], event_id, on_hand)
@@ -84,7 +86,11 @@ def process_event(conn: psycopg.Connection, evt: dict, cfg: ScoringConfig) -> Ou
             occurred_at=_parse_time(evt["occurred_at"]),
         )
         competitors = _competing_sales(cur, product_id, event_id, float(cost_price), cfg.conflict_window_sec)
-        res = resolve(incoming, competitors, available, cfg)
+        res = resolve(incoming, competitors, available, cfg, reserves)
+        # Blame the reservation only when the incoming order would have kept the stock without it.
+        reservation_prevented = held > 0 and not res.incoming_wins and (
+            on_hand >= units or resolve(incoming, competitors, on_hand, cfg).incoming_wins
+        )
 
         delta = -units if res.incoming_wins else 0
         last_id = event_id
@@ -94,12 +100,13 @@ def process_event(conn: psycopg.Connection, evt: dict, cfg: ScoringConfig) -> Ou
             last_id = cancel_id
             if res.incoming_wins:
                 delta += loser.units
-            reason = explain(evt["sku"], available, incoming, res, loser)
+            reason = explain(evt["sku"], max(available, 0), incoming, res, loser, reservation_prevented)
             cur.execute(
                 """INSERT INTO conflicts (product_id, winner_event, loser_event, scores, reason)
                    VALUES (%s, %s, %s, %s, %s) RETURNING id""",
                 (product_id, res.winner.event_id if res.winner else None, loser.event_id,
-                 Jsonb({"available": available, "candidates": res.scores}), reason),
+                 Jsonb({"available": max(available, 0), "reserved_for_other_channels": held,
+                        "candidates": res.scores}), reason),
             )
             conflict_ids.append(cur.fetchone()[0])
             log.info("conflict %s", reason)
@@ -218,14 +225,15 @@ def _update_stock(cur, product_id: int, delta: int, last_event_id: int) -> int:
     return cur.fetchone()[0]
 
 
-def _reserved_for_others(cur, product_id: int, channel: str, on_hand: int) -> int:
-    """Units held back for other channels by approved allocation rules (PRD M7)."""
+def _reserved_for_others(cur, product_id: int, channel: str) -> dict[str, int]:
+    """Units held back for each other channel by approved allocation rules (PRD M7)."""
     cur.execute(
-        """SELECT COALESCE(SUM(units), 0) FROM allocation_rules
-           WHERE product_id = %s AND kind = 'reserve' AND active AND channel <> %s""",
+        """SELECT channel, SUM(units) FROM allocation_rules
+           WHERE product_id = %s AND kind = 'reserve' AND active AND channel <> %s
+           GROUP BY channel""",
         (product_id, channel),
     )
-    return min(int(cur.fetchone()[0]), max(on_hand, 0))
+    return {row[0]: int(row[1]) for row in cur.fetchall() if row[1]}
 
 
 def _cancel_penalty(cur, channel: str) -> float:
@@ -244,6 +252,10 @@ def _competing_sales(cur, product_id: int, exclude_id: int, cost_price: float, w
            LEFT JOIN customers c ON c.id = e.customer_id
            WHERE e.product_id = %s AND e.type = 'sale' AND e.quantity < 0 AND e.id <> %s
              AND e.recorded_at >= now() - make_interval(secs => %s)
+             AND e.id > COALESCE((
+               SELECT MAX(r.id) FROM events r
+               WHERE r.product_id = e.product_id AND r.type = 'restock' AND r.quantity > 0
+             ), 0)
              AND NOT EXISTS (
                SELECT 1 FROM events x
                WHERE x.product_id = e.product_id AND x.channel = e.channel

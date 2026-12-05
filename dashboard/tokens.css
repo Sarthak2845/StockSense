@@ -1,0 +1,15 @@
+:root {
+  --paper: #eef1f5;
+  --surface: #ffffff;
+  --ink: #141d2c;
+  --muted: #465369;
+  --rule: #aeb9c9;
+  --accent: #244abc;
+  --accent-soft: #e3ebff;
+  --warning: #ffdc87;
+  --font: "Chivo Mono", ui-monospace, "Cascadia Mono", monospace;
+  --size-base: 0.9375rem;
+  --size-small: 0.8125rem;
+  --size-title: 1.5rem;
+  --size-display: 2rem;
+}

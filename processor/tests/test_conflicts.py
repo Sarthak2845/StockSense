@@ -83,6 +83,34 @@ def test_uses_free_units_first():
     assert res.losers == [held]
 
 
+def test_reserved_channel_loses_no_more_orders_than_without_its_reservation():
+    # Website has 1 unit reserved; two website sales emptied the shelf.
+    web_a = cand(1, "website", penalty=20)
+    web_b = cand(2, "website", penalty=20, ms=1)
+    incoming = cand(3, "amazon", price=2000, penalty=250, ms=2)
+    res = resolve(incoming, [web_a, web_b], available=-1, cfg=CFG, reserves={"website": 1})
+    assert res.incoming_wins
+    assert res.losers == [web_b]                 # web_a keeps the reserved unit
+
+
+def test_reserved_channel_order_cannot_be_cancelled_to_refill_its_reservation():
+    web = cand(1, "website", penalty=20)
+    incoming = cand(2, "amazon", price=2000, penalty=250, ms=1)
+    res = resolve(incoming, [web], available=-1, cfg=CFG, reserves={"website": 1})
+    assert not res.incoming_wins
+    assert res.losers == [incoming]
+
+
+def test_other_channel_orders_still_refill_a_reservation_deficit():
+    # The website reservation is empty, so a cheaper Flipkart order must free a unit for it first.
+    flip_a = cand(1, "flipkart", penalty=20)
+    flip_b = cand(2, "flipkart", penalty=20, ms=1)
+    incoming = cand(3, "amazon", price=2000, penalty=250, ms=2)
+    res = resolve(incoming, [flip_a, flip_b], available=-1, cfg=CFG, reserves={"website": 1})
+    assert res.incoming_wins
+    assert sorted(c.event_id for c in res.losers) == [1, 2]
+
+
 def test_explanation_names_both_orders_and_a_reason():
     held = cand(1, "website", penalty=20, order="WEB-4521")
     incoming = cand(2, "amazon", penalty=250, ms=3, order="AMZ-8812")
