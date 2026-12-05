@@ -1,5 +1,4 @@
-# StockSense — Phase 1 stack: infrastructure (Postgres + pgvector, Redis, RabbitMQ)
-# plus intake, processor and api. Nginx and channel simulators come in Phase 3.
+# StockSense local inventory stack.
 # Host ports bind to 127.0.0.1 so the dev stack is not exposed on the LAN.
 # Passwords are embedded in connection URLs below: keep them URL-safe (no @ : / # ?).
 
@@ -11,6 +10,7 @@ services:
       POSTGRES_USER: ${PG_USER:-stocksense}
       POSTGRES_PASSWORD: ${PG_PASS:?set PG_PASS in .env}
       SEED_DATA: ${SEED_DATA:-true}
+      RAG_READER_PASSWORD: ${RAG_READER_PASSWORD:-}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db:/db:ro
@@ -88,15 +88,30 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
+    deploy:
+      replicas: 2
     restart: unless-stopped
 
-  # Dashboard API (read-only in Phase 1). Docs at http://localhost:8000/docs
+  # Dashboard and API.
   api:
+    image: stocksense-api:local
     build:
       context: .
       dockerfile: api/Dockerfile
     environment:
-      DATABASE_URL: postgresql://${PG_USER:-stocksense}:${PG_PASS}@postgres:5432/${PG_DB:-stocksense}
+      DATABASE_URL: &database_url postgresql://${PG_USER:-stocksense}:${PG_PASS}@postgres:5432/${PG_DB:-stocksense}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      DASHBOARD_OWNER_USER: ${DASHBOARD_OWNER_USER:-owner}
+      DASHBOARD_OWNER_PASSWORD: ${DASHBOARD_OWNER_PASSWORD:-}
+      DASHBOARD_STAFF_USER: ${DASHBOARD_STAFF_USER:-staff}
+      DASHBOARD_STAFF_PASSWORD: ${DASHBOARD_STAFF_PASSWORD:-}
+      RAG_DATABASE_URL: postgresql://stocksense_rag_reader:${RAG_READER_PASSWORD:-}@postgres:5432/${PG_DB:-stocksense}
+      RAG_EMBEDDING_URL: http://rag-embedder:8011
+      RAG_CHAT_URL: ${RAG_CHAT_URL:-}
+      RAG_CHAT_MODEL: ${RAG_CHAT_MODEL:-}
+      RAG_CHAT_API_KEY: ${RAG_CHAT_API_KEY:-}
+      RAG_OLLAMA_URL: ${RAG_OLLAMA_URL:-}
+      RAG_OLLAMA_MODEL: ${RAG_OLLAMA_MODEL:-}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
@@ -108,6 +123,81 @@ services:
       retries: 20
     restart: unless-stopped
 
+  channels:
+    build:
+      context: .
+      dockerfile: simulators/Dockerfile
+    environment:
+      INTAKE_URL: http://intake:3000
+      CHANNEL_STOCK_DB: /data/channel-stock.sqlite3
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      WEBHOOK_SECRET_AMAZON: ${WEBHOOK_SECRET_AMAZON:?set WEBHOOK_SECRET_AMAZON in .env}
+      WEBHOOK_SECRET_FLIPKART: ${WEBHOOK_SECRET_FLIPKART:?set WEBHOOK_SECRET_FLIPKART in .env}
+      WEBHOOK_SECRET_WEBSITE: ${WEBHOOK_SECRET_WEBSITE:?set WEBHOOK_SECRET_WEBSITE in .env}
+    ports:
+      - "127.0.0.1:${CHANNEL_PORT:-8010}:8010"
+    volumes:
+      - channeldata:/data
+    depends_on:
+      intake: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  notifier:
+    image: stocksense-api:local
+    pull_policy: never
+    command: ["python", "-m", "notifier"]
+    environment:
+      DATABASE_URL: *database_url
+      CHANNEL_SIM_URL: http://channels:8010
+    depends_on:
+      api: { condition: service_healthy }
+      channels: { condition: service_healthy }
+    restart: unless-stopped
+
+  suggestions:
+    image: stocksense-api:local
+    pull_policy: never
+    command: ["python", "-m", "intelligence.suggest"]
+    environment:
+      DATABASE_URL: *database_url
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  rag-embedder:
+    profiles: ["rag"]
+    build:
+      context: .
+      dockerfile: api/Dockerfile.embedder
+    volumes:
+      - ragmodels:/cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+    restart: unless-stopped
+
+  rag-index:
+    profiles: ["rag"]
+    image: stocksense-api:local
+    pull_policy: never
+    command: ["python", "-m", "intelligence.rag_index"]
+    environment:
+      DATABASE_URL: *database_url
+      RAG_EMBEDDING_URL: http://rag-embedder:8011
+    depends_on:
+      api: { condition: service_healthy }
+      rag-embedder: { condition: service_healthy }
+    restart: unless-stopped
+
 volumes:
   pgdata:
   rabbitdata:
+  channeldata:
+  ragmodels:

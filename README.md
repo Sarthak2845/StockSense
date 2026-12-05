@@ -4,8 +4,12 @@ An event-sourced inventory reconciliation engine that keeps one trustworthy stoc
 
 ## Status
 
+See the [Project Explainer](PROJECT_IMPLEMENTATION.md) for architecture, configuration, implementation decisions, and verification.
+
 - **Phase 0 (setup), done:** Postgres + pgvector, Redis and RabbitMQ; schema migration; seed data; the shared [internal event contract](docs/event-contract.md).
-- **Phase 1 (event log and intake), done:** [intake/](intake/) (Node), [processor/](processor/) (Python worker with row locking and conflict scoring) and [api/](api/) (FastAPI, read-only) run in Docker Compose. [simulators/send.py](simulators/send.py) sends signed sales, and [simulators/phase1_gate.py](simulators/phase1_gate.py) checks the gate.
+- **Phase 1 (event log and intake), done:** [intake/](intake/) (Node), [processor/](processor/) (Python worker with row locking and conflict scoring) and [api/](api/) (FastAPI) run in Docker Compose.
+- **Implemented for verification:** crash and race gates, owner and staff login, restock, live dashboard and channel stock delivery, and allocation suggestions.
+- **Inventory intelligence:** owner-only what-if comparison and a sourced English, Hindi, and Marathi assistant. See the [optional assistant setup](PROJECT_IMPLEMENTATION.md#assistant-profile).
 
 Remaining work is tracked as GitHub issues, grouped by phase milestones.
 
@@ -15,8 +19,8 @@ Requires Docker Desktop (or Docker Engine with Compose v2) and Python 3.11+ for 
 
 ```sh
 cp .env.example .env          # then change the passwords (URL-safe characters only)
-docker compose up -d --build
-docker compose ps             # all services "Up", infrastructure and api "healthy"
+docker compose up -d --build --wait
+docker compose ps
 ```
 
 Run the Phase 1 gate (100 signed sales through all 4 channels, then check every number):
@@ -39,9 +43,11 @@ Look at the results:
 
 | What | Where |
 | --- | --- |
+| Seller dashboard (owner or staff credentials from `.env`) | http://127.0.0.1:8000/ |
 | API docs (try the endpoints) | http://127.0.0.1:8000/docs |
 | Products with stock | http://127.0.0.1:8000/products |
 | Conflicts with scores and reasons | http://127.0.0.1:8000/conflicts |
+| Amazon simulator stock | http://127.0.0.1:8010/amazon/stock |
 | RabbitMQ management UI | http://127.0.0.1:15672 |
 | Worker log | `docker compose logs -f processor` |
 
@@ -52,6 +58,8 @@ Look at the results:
 | intake | `127.0.0.1:8080` | `POST /webhooks/{amazon,flipkart,website}`, `POST /pos/sale`, `GET /health` |
 | api | `127.0.0.1:8000` | `GET /products`, `/products/{id}/events`, `/products/{id}/stock?at=`, `/conflicts` |
 | processor | none | consumes the `events` queue |
+| channels | `127.0.0.1:8010` | simulates each channel's stock and chaos scenarios |
+| notifier and suggestions | none | channel stock delivery and daily allocation replay |
 | postgres | `127.0.0.1:5432` | db/user from `.env` |
 | redis | `127.0.0.1:6379` | password from `.env` |
 | rabbitmq | `127.0.0.1:5672`, UI `:15672` | user from `.env` |
@@ -76,7 +84,7 @@ The database tests in `processor/` and `api/` are skipped unless `TEST_DATABASE_
 
 ## Resetting the database
 
-Migrations and seed data run only when the Postgres volume is empty. After changing `db/`, or to get the seed stock back, reset with:
+Migrations and seed data run automatically when the Postgres volume is empty. Follow the [upgrade commands](PROJECT_IMPLEMENTATION.md#setup-and-operations) for an existing volume. To reset a disposable development stack:
 
 ```sh
 docker compose down -v && docker compose up -d

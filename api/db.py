@@ -11,12 +11,18 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 _pool: ConnectionPool | None = None
+_url: str | None = None
+
+
+def database_url() -> str:
+    return _url or os.environ["DATABASE_URL"]
 
 
 def open_pool(url: str | None = None) -> ConnectionPool:
-    global _pool
+    global _pool, _url
+    _url = url
     _pool = ConnectionPool(
-        url or os.environ["DATABASE_URL"],
+        database_url(),
         min_size=1,
         max_size=10,
         kwargs={"row_factory": dict_row, "autocommit": True},
@@ -26,10 +32,11 @@ def open_pool(url: str | None = None) -> ConnectionPool:
 
 
 def close_pool() -> None:
-    global _pool
+    global _pool, _url
     if _pool is not None:
         _pool.close()
         _pool = None
+    _url = None
 
 
 def get_conn() -> Iterator[Connection]:

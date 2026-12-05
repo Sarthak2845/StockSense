@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg import conninfo
 
+import auth
 import db
 from main import app
 
@@ -26,16 +27,24 @@ def test_health():
     assert TestClient(app).get("/health").json() == {"status": "ok"}
 
 
-def test_without_database_returns_503():
+@pytest.fixture
+def stub_auth():
+    app.dependency_overrides[auth.require_user] = lambda: {"role": "owner", "sub": "test"}
+    yield
+    app.dependency_overrides.clear()
+
+
+def test_without_token_returns_401():
+    assert TestClient(app).get("/products").status_code == 401
+
+
+def test_without_database_returns_503(stub_auth):
     assert TestClient(app).get("/products").status_code == 503
 
 
-def test_bad_time_travel_timestamp_is_422():
+def test_bad_time_travel_timestamp_is_422(stub_auth):
     app.dependency_overrides[db.get_conn] = lambda: None
-    try:
-        assert TestClient(app).get("/products/1/stock?at=not-a-date").status_code == 422
-    finally:
-        app.dependency_overrides.clear()
+    assert TestClient(app).get("/products/1/stock?at=not-a-date").status_code == 422
 
 
 # --- with database -----------------------------------------------------------
@@ -64,7 +73,15 @@ def client():
             )
             conn.execute("UPDATE stock_snapshot SET on_hand = on_hand - 2 WHERE product_id = %s", (pid,))
         db.open_pool(url)
-        yield TestClient(app), pid
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("JWT_SECRET", "test-dashboard-signing-key")
+            env.setenv("DASHBOARD_OWNER_PASSWORD", "test-owner-password")
+            env.setenv("DASHBOARD_STAFF_PASSWORD", "test-staff-password")
+            auth.seed_users(db._pool)
+            c = TestClient(app)
+            token = c.post("/auth/login", json={"username": "owner", "password": "test-owner-password"}).json()
+            c.headers["Authorization"] = "Bearer " + token["access_token"]
+            yield c, pid
     finally:
         db.close_pool()
         with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
@@ -105,3 +122,68 @@ def test_time_travel(client):
 def test_conflicts_empty_list(client):
     c, _ = client
     assert c.get("/conflicts").json() == []
+
+
+@needs_db
+def test_restock_updates_ledger_once_and_requires_owner(client):
+    c, pid = client
+    path = f"/products/{pid}/restock"
+    staff = c.post("/auth/login", json={"username": "staff", "password": "test-staff-password"}).json()
+    staff_headers = {"Authorization": "Bearer " + staff["access_token"]}
+    assert c.get("/products", headers=staff_headers).status_code == 200
+    assert c.post(path, json={"quantity": 1}, headers=staff_headers).status_code == 403
+    assert c.post(path, json={"quantity": 0}).status_code == 422
+    before = c.get(f"/products/{pid}/stock").json()["stock"]
+    body = {"quantity": 3, "note": "test delivery"}
+    headers = {"Idempotency-Key": "delivery-1"}
+    first = c.post(path, json=body, headers=headers)
+    assert first.status_code == 201
+    assert c.post(path, json=body, headers=headers).json() == first.json()
+    assert c.post(path, json={"quantity": 2}, headers=headers).status_code == 409
+    assert c.get(f"/products/{pid}/stock").json()["stock"] == before + 3
+    stock = next(row["on_hand"] for row in c.get("/products").json() if row["id"] == pid)
+    assert stock == before + 3
+    events = c.get(f"/products/{pid}/events").json()["events"]
+    assert [row["note"] for row in events if row["id"] == first.json()["event_id"]] == ["test delivery"]
+
+
+@needs_db
+def test_suggestion_seed_generation_and_owner_approval(client):
+    from datetime import datetime, timezone
+    from intelligence.suggest import generate
+
+    c, _ = client
+    with db._pool.connection() as conn:
+        conn.execute((DB_DIR / "demo_suggestions.sql").read_text(encoding="utf-8"))
+        assert generate(conn, datetime.now(timezone.utc)) == 1
+        assert generate(conn, datetime.now(timezone.utc)) == 0
+    suggestions = c.get("/suggestions").json()
+    assert len(suggestions) == 1
+    suggestion = suggestions[0]
+    assert suggestion["whatif_result"]["rs_saved"] == "450.00"
+    assert suggestion["whatif_result"]["after_cancellations"] == 5
+    assert suggestion["whatif_result"]["before_cancellations"] == 10
+    from datetime import timedelta
+
+    product = next(row for row in c.get("/products").json() if row["sku"] == "DEMO-REPLAY")
+    today = datetime.now(timezone.utc).date()
+    body = {
+        "rule": {"product_id": product["id"], "channel": "amazon", "kind": "reserve", "units": 2},
+        "from": str(today - timedelta(days=5)), "to": str(today),
+    }
+    data = c.post("/whatif", json=body)
+    assert data.status_code == 200
+    assert data.json()["before"] == {"cancellations": 10, "lost_margin": "500.00"}
+    assert data.json()["after"] == {"cancellations": 5, "lost_margin": "50.00"}
+    assert data.json()["rs_saved"] == "450.00"
+    invalid = c.post("/whatif", json={**body, "from": str(today + timedelta(days=1))})
+    assert invalid.status_code == 422
+    with db._pool.connection() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM allocation_rules").fetchone()["n"] == 0
+    path = f"/suggestions/{suggestion['id']}"
+    assert c.post(path + "/approve").status_code == 200
+    assert c.post(path + "/approve").status_code == 200
+    assert c.post(path + "/reject").status_code == 409
+    with db._pool.connection() as conn:
+        rows = conn.execute("SELECT channel, units, approved_by FROM allocation_rules WHERE active").fetchall()
+        assert rows == [{"channel": "amazon", "units": 2, "approved_by": "owner"}]

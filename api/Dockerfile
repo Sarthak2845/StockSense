@@ -6,6 +6,9 @@ COPY api/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY api/ .
+COPY dashboard/ /app/dashboard/
+COPY docs/policies/ /app/docs/policies/
+COPY docs/rag-eval.json /app/docs/rag-eval.json
 
 RUN useradd --system app
 USER app

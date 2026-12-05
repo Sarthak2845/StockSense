@@ -110,7 +110,8 @@ def resolve(incoming: Candidate, applied: list[Candidate], available: int, cfg: 
     breakdown = {c.event_id: score_breakdown(c, first_at, cfg) for c in everyone}
     score = {eid: b["score"] for eid, b in breakdown.items()}
 
-    needed = incoming.units - max(available, 0)
+    # A negative free balance means reclaimed units must replenish reservations first.
+    needed = incoming.units - available
 
     # Cheapest orders first; stop as soon as enough units are freed.
     to_cancel: list[Candidate] = []
@@ -145,10 +146,16 @@ def resolve(incoming: Candidate, applied: list[Candidate], available: int, cfg: 
     return Resolution(incoming_wins=incoming_wins, losers=losers, winner=winner, scores=scores)
 
 
-def explain(sku: str, available: int, incoming: Candidate, res: Resolution, loser: Candidate) -> str:
+def explain(sku: str, available: int, incoming: Candidate, res: Resolution, loser: Candidate,
+            reservation_prevented: bool = False) -> str:
     """One plain-English sentence per cancelled order, stored in conflicts.reason."""
     by_id = {s["event_id"]: s for s in res.scores}
     lost = by_id[loser.event_id]
+    if reservation_prevented:
+        return (
+            f"{sku}: {available} free. Cancelled {loser.channel} order {loser.order_id} "
+            f"(score {lost['score']}); the stock needed was reserved for another channel."
+        )
     if res.winner is None:
         return (
             f"{sku}: out of stock ({available} free). Cancelled {loser.channel} order "

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="View live stock, inspect order conflicts, and review allocation suggestions in StockSense.">
+  <title>StockSense Inventory</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="shell topbar">
+      <strong class="brand">StockSense</strong>
+      <p id="connection" role="status" hidden>Connecting…</p>
+      <button id="logout" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+  <main class="shell">
+    <section id="login-view" class="login">
+      <h1>Inventory dashboard</h1>
+      <p>Sign in with your owner or staff account.</p>
+      <form id="login">
+        <label>Username <input name="username" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="primary" type="submit">Sign in</button>
+      </form>
+      <noscript>Enable JavaScript to sign in and receive live inventory updates.</noscript>
+    </section>
+    <p id="feedback" role="alert" hidden></p>
+    <div id="workspace" hidden>
+      <h1>Inventory</h1>
+      <nav aria-label="Dashboard views">
+        <a href="#stock" aria-current="page">Stock board</a>
+        <a href="#conflicts">Conflicts</a>
+        <a href="#suggestions" id="suggestions-link" hidden>Suggestions</a>
+        <a href="#whatif" id="whatif-link" hidden>What-if</a>
+        <a href="#ask">Ask</a>
+      </nav>
+      <section id="stock" aria-label="Stock board">
+        <div class="table-region" tabindex="0" role="region" aria-label="Product inventory table">
+          <table>
+            <thead><tr><th>Product</th><th>On hand</th><th>Unreserved</th><th>Amazon</th><th>Flipkart</th><th>Website</th><th>Counter</th></tr></thead>
+            <tbody id="product-rows"><tr><td colspan="7">Loading stock…</td></tr></tbody>
+          </table>
+        </div>
+        <section id="product-detail" hidden>
+          <h2 id="timeline-heading">Event timeline</h2>
+          <form id="restock" hidden>
+            <label>Units to add <input name="quantity" type="number" min="1" required></label>
+            <label>Note <input name="note" maxlength="1000"></label>
+            <button class="primary" type="submit">Restock</button>
+          </form>
+          <div id="events"></div>
+        </section>
+      </section>
+      <section id="conflicts" hidden>
+        <h2>Order conflicts</h2>
+        <div id="conflict-list">Loading conflicts…</div>
+      </section>
+      <section id="suggestions" hidden>
+        <h2>Pending suggestions</h2>
+        <div id="suggestion-list">Loading suggestions…</div>
+      </section>
+      <section id="whatif" hidden>
+        <h2>Test an allocation rule</h2>
+        <form id="whatif-form" class="intelligence-form">
+          <label>Product <select name="product_id" required></select></label>
+          <label>Channel <select name="channel" required>
+            <option value="amazon">Amazon</option><option value="flipkart">Flipkart</option>
+            <option value="website">Website</option><option value="counter">Counter</option>
+          </select></label>
+          <label>Rule <select name="kind">
+            <option value="reserve">Reserve units</option><option value="cap">Cap daily sold units</option>
+          </select></label>
+          <label>Units <input name="units" type="number" min="0" max="2147483647" required></label>
+          <label>From (UTC) <input name="from" type="date" required></label>
+          <label>Through (UTC) <input name="to" type="date" required></label>
+          <button class="primary" type="submit">Run what-if</button>
+        </form>
+        <p class="meta">The replay assumes the same orders arrive under either rule.</p>
+        <div id="whatif-result" role="status"></div>
+      </section>
+      <section id="ask" hidden>
+        <h2>Ask about inventory</h2>
+        <form id="ask-form" class="intelligence-form">
+          <label class="question">Question <input name="question" required maxlength="500" placeholder="Why was order WEB-4521 cancelled?"></label>
+          <label>Answer language <select name="language">
+            <option value="en">English</option><option value="hi" lang="hi">हिन्दी</option>
+            <option value="mr" lang="mr">मराठी</option>
+          </select></label>
+          <button class="primary" type="submit">Ask</button>
+        </form>
+        <ol id="ask-answers" aria-label="Questions and answers" aria-live="polite"></ol>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

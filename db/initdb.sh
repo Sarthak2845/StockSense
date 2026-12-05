@@ -13,6 +13,10 @@ for f in /db/migrations/*.sql; do
   run_sql "$f"
 done
 
+if [ -n "${RAG_READER_PASSWORD:-}" ]; then
+  run_sql /db/configure_rag_reader.sql
+fi
+
 if [ "${SEED_DATA:-true}" = "true" ]; then
   run_sql /db/seed.sql
 fi

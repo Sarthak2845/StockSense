@@ -1,0 +1,9 @@
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HOME=/cache/huggingface
+WORKDIR /app/api
+RUN pip install --no-cache-dir torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu && \
+    pip install --no-cache-dir fastapi==0.115.5 uvicorn==0.32.1 transformers==4.57.6
+COPY api/intelligence/embedder.py ./embedder.py
+RUN useradd --system app && mkdir -p /cache/huggingface && chown -R app /cache
+USER app
+CMD ["uvicorn", "embedder:app", "--host", "0.0.0.0", "--port", "8011"]
