@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import sys
 
 import httpx
 import psycopg
@@ -43,10 +44,15 @@ def evaluate(client, cases, aliases):
         passed = (case["contains"].casefold() in result["answer"].casefold() and actual == expected and links_work
                   and ("mode" not in case or result["mode"] == case["mode"]))
         correct += passed
-        print(f"{'PASS' if passed else 'FAIL'} {i:02d} {case['question']} | {', '.join(sorted(actual)) or 'no sources'}")
+        print_result(f"{'PASS' if passed else 'FAIL'} {i:02d} {case['question']} | {', '.join(sorted(actual)) or 'no sources'}")
         if not passed:
-            print(f"  Expected {sorted(expected)} and {case['contains']!r}; got {result['answer']!r}")
+            print_result(f"  Expected {sorted(expected)} and {case['contains']!r}; got {result['answer']!r}")
     return correct
+
+
+def print_result(line):
+    encoding = sys.stdout.encoding or "utf-8"
+    print(line.encode(encoding, errors="backslashreplace").decode(encoding))
 
 
 def main():

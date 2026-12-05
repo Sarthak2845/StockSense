@@ -50,14 +50,14 @@ The stack combines Node.js, FastAPI, a Python processor and replay job, PostgreS
 | Check | Evidence |
 | --- | --- |
 | Intake tests | 41 passing tests across HMAC, normalization, and intake behavior. |
-| API and worker suites | 13 API tests and 31 worker tests passed against a disposable PostgreSQL 18 instance, including concurrent stock writes, idempotent restock, suggestions and reservation protection. The local test fixture substituted an array for the unused vector field because this PostgreSQL instance lacks pgvector. |
+| API and worker suites | 18 API tests and 31 worker tests passed against disposable PostgreSQL 18, including concurrent stock writes, idempotent restock, the read-only what-if comparison, suggestions, and reservation protection. The local inventory test fixture substituted an array for the unused vector field. |
 | Browser and channel check | Chrome verified owner login, processing a restock, inspecting conflicts, and approving the seeded recommendation. In one native run the stock board updated in 394 ms and all four simulated channels in 1,098 ms. A separate authenticated WebSocket probe received a committed restock update in 149 ms and verified that an invalid token is rejected. The channel check also confirmed stale revisions are ignored and injected drift is visible. |
 | Simulator scenarios | All five HTTP chaos modes passed against a local capture receiver. The receiver checked HMAC signatures, identical resends, all four race paths, and cancel-before-sale order. |
 | Crash during 1,000 sales and 200 resends | Compose gate prepared. Full broker crash and recovery are pending. |
 | 200 races with two processor replicas | Compose gate prepared. Full two-container runs are pending. |
 | Signed sale to dashboard and four channel endpoints | Compose timing gate prepared. Signed webhook-to-browser measurement is pending. |
 | Repeat live demand after approval | Compose gate prepared. The synthetic replay and approval are verified locally. The full signed before-and-after order run is pending. |
-| Retrieval QA | The ten-question fixture scores answer text, evidence IDs, and source lookups. The RAG CI job runs it with the actual MiniLM embeddings and pgvector. |
+| Retrieval QA | 10 of 10 answers passed with actual MiniLM and pgvector, including text, exact evidence IDs, and source lookups. Reindexing the same data wrote zero records. [CI run](https://github.com/Sarthak2845/StockSense/actions/runs/47530993979) |
 | Load and reconciliation | Pending their corresponding backlog implementations. |
 
 The synthetic replay case is designed around two units per day for five days. The same daily demand contains one two-unit counter order worth ₹10 in margin and two one-unit Amazon orders worth ₹50 each. The baseline consumes stock on the first order. Reserving two units for Amazon shifts which orders can be filled.
