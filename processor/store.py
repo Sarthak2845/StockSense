@@ -66,7 +66,8 @@ def process_event(conn: psycopg.Connection, evt: dict, cfg: ScoringConfig) -> Ou
             status = "noop" if units == 0 else "applied"
             return Outcome(status, product_id, evt["sku"], event_id, on_hand, note=note)
 
-        held = _reserved_for_others(cur, product_id, evt["channel"])
+        reserves = _reserved_for_others(cur, product_id, evt["channel"])
+        held = sum(reserves.values())
         available = on_hand - held
         if available >= units:
             on_hand = _update_stock(cur, product_id, -units, event_id)
@@ -85,9 +86,11 @@ def process_event(conn: psycopg.Connection, evt: dict, cfg: ScoringConfig) -> Ou
             occurred_at=_parse_time(evt["occurred_at"]),
         )
         competitors = _competing_sales(cur, product_id, event_id, float(cost_price), cfg.conflict_window_sec)
-        res = resolve(incoming, competitors, available, cfg)
-        reclaimable = on_hand + sum(candidate.units for candidate in competitors)
-        reservation_prevented = units <= reclaimable < units + held
+        res = resolve(incoming, competitors, available, cfg, reserves)
+        # Blame the reservation only when the incoming order would have kept the stock without it.
+        reservation_prevented = held > 0 and not res.incoming_wins and (
+            on_hand >= units or resolve(incoming, competitors, on_hand, cfg).incoming_wins
+        )
 
         delta = -units if res.incoming_wins else 0
         last_id = event_id
@@ -222,14 +225,15 @@ def _update_stock(cur, product_id: int, delta: int, last_event_id: int) -> int:
     return cur.fetchone()[0]
 
 
-def _reserved_for_others(cur, product_id: int, channel: str) -> int:
-    """Units held back for other channels by approved allocation rules (PRD M7)."""
+def _reserved_for_others(cur, product_id: int, channel: str) -> dict[str, int]:
+    """Units held back for each other channel by approved allocation rules (PRD M7)."""
     cur.execute(
-        """SELECT COALESCE(SUM(units), 0) FROM allocation_rules
-           WHERE product_id = %s AND kind = 'reserve' AND active AND channel <> %s""",
+        """SELECT channel, SUM(units) FROM allocation_rules
+           WHERE product_id = %s AND kind = 'reserve' AND active AND channel <> %s
+           GROUP BY channel""",
         (product_id, channel),
     )
-    return int(cur.fetchone()[0])
+    return {row[0]: int(row[1]) for row in cur.fetchall() if row[1]}
 
 
 def _cancel_penalty(cur, channel: str) -> float:

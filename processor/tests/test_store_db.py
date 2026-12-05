@@ -204,6 +204,28 @@ def test_conflict_replacement_cannot_consume_a_unit_reserved_for_another_channel
     assert_snapshot_matches_events(conn)
 
 
+def test_reservation_never_cancels_more_of_its_own_channel_than_no_reservation(conn):
+    conn.execute(
+        """WITH added AS (
+           INSERT INTO events (external_event_id, product_id, type, quantity, occurred_at)
+           SELECT 'restock-second-unit', id, 'restock', 1, now() FROM products WHERE sku = 'TIN-8IN'
+           RETURNING id, product_id)
+           UPDATE stock_snapshot s SET on_hand = s.on_hand + 1, last_event_id = added.id
+           FROM added WHERE s.product_id = added.product_id"""
+    )
+    conn.execute(
+        """INSERT INTO allocation_rules (product_id, channel, kind, units)
+           SELECT id, 'website', 'reserve', 1 FROM products WHERE sku = 'TIN-8IN'"""
+    )
+    process_event(conn, evt(channel="website", sku="TIN-8IN", order="WEB-A"), CFG)
+    process_event(conn, evt(channel="website", sku="TIN-8IN", order="WEB-B"), CFG)
+    outcome = process_event(conn, evt(channel="amazon", sku="TIN-8IN", order="AMZ-HIGH", price=2000), CFG)
+    assert outcome.status == "conflict"
+    assert conn.execute("SELECT order_id FROM events WHERE type = 'cancel'").fetchall() == [("WEB-B",)]
+    assert stock(conn, "TIN-8IN") == 0
+    assert_snapshot_matches_events(conn)
+
+
 def test_unknown_sku_is_rejected(conn):
     with pytest.raises(UnknownProduct):
         process_event(conn, evt(sku="NOPE-1"), CFG)

@@ -18,6 +18,7 @@ incoming sale is the one cancelled.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -100,15 +101,34 @@ def score_breakdown(c: Candidate, first_at: datetime, cfg: ScoringConfig) -> dic
     }
 
 
-def resolve(incoming: Candidate, applied: list[Candidate], available: int, cfg: ScoringConfig) -> Resolution:
+def resolve(
+    incoming: Candidate,
+    applied: list[Candidate],
+    available: int,
+    cfg: ScoringConfig,
+    reserves: Mapping[str, int] | None = None,
+) -> Resolution:
     """Decide who keeps the stock when `incoming` needs more units than `available`.
 
     `applied` are sales in the conflict window that currently hold stock.
+    `reserves` are units held back for other channels by approved rules (PRD M7);
+    `available` is on-hand stock minus all of them, so it can be negative.
     """
     everyone = [incoming, *applied]
     first_at = min(c.occurred_at for c in everyone)
     breakdown = {c.event_id: score_breakdown(c, first_at, cfg) for c in everyone}
     score = {eid: b["score"] for eid, b in breakdown.items()}
+
+    # A reserved channel's own recent orders already hold part of its reservation:
+    # they cannot be cancelled to refill it, and those units no longer need holding back.
+    protected: set[int] = set()
+    for channel, reserved in (reserves or {}).items():
+        own = sorted((c for c in applied if c.channel == channel), key=lambda c: (-score[c.event_id], c.event_id))
+        for c in own:
+            if c.units <= reserved:
+                protected.add(c.event_id)
+                reserved -= c.units
+                available += c.units
 
     # A negative free balance means reclaimed units must replenish reservations first.
     needed = incoming.units - available
@@ -116,7 +136,8 @@ def resolve(incoming: Candidate, applied: list[Candidate], available: int, cfg: 
     # Cheapest orders first; stop as soon as enough units are freed.
     to_cancel: list[Candidate] = []
     freed = 0
-    for c in sorted(applied, key=lambda c: (score[c.event_id], -c.event_id)):
+    cancellable = [c for c in applied if c.event_id not in protected]
+    for c in sorted(cancellable, key=lambda c: (score[c.event_id], -c.event_id)):
         if freed >= needed:
             break
         to_cancel.append(c)
