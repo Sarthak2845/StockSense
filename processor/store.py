@@ -26,6 +26,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from conflicts import Candidate, ScoringConfig, explain, resolve
+from offers import draft_offer
 
 log = logging.getLogger("processor.store")
 
@@ -109,6 +110,7 @@ def process_event(conn: psycopg.Connection, evt: dict, cfg: ScoringConfig) -> Ou
                         "candidates": res.scores}), reason),
             )
             conflict_ids.append(cur.fetchone()[0])
+            draft_offer(cur, conflict_ids[-1], product_id, evt["sku"], float(cost_price), loser)
             log.info("conflict %s", reason)
 
         on_hand = _update_stock(cur, product_id, delta, last_id)

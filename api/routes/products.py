@@ -11,12 +11,26 @@ from db import get_conn
 
 router = APIRouter(prefix="/products", tags=["products"])
 
+# Alert when stock would run out within this many days at the 7-day sales rate (FR-6.6).
+LOW_COVER_DAYS = 3
+
+
+def _alert(product: dict) -> str | None:
+    if product["on_hand"] <= (product["low_stock_at"] or 0):
+        return f"At or below the low-stock level of {product['low_stock_at']}"
+    cover = product["days_cover"]
+    if cover is not None and cover < LOW_COVER_DAYS:
+        return f"About {cover:.1f} days left at {product['daily_sales']:.1f} sold per day"
+    return None
+
 
 @router.get("")
 def list_products(conn: Connection = Depends(get_conn)) -> list[dict]:
-    """Products with current stock (FR-6.1)."""
-    return conn.execute(
+    """Products with current stock (FR-6.1) and low-stock alerts from 7-day sales speed (FR-6.6)."""
+    rows = conn.execute(
         """SELECT p.id, p.sku, p.name, p.cost_price, p.low_stock_at,
+                  round(v.sold / 7.0, 2)::float AS daily_sales,
+                  CASE WHEN v.sold > 0 THEN round(COALESCE(s.on_hand, 0) / (v.sold / 7.0), 1)::float END AS days_cover,
                   COALESCE(s.on_hand, 0) AS on_hand,
                   COALESCE(s.reserved, 0) + COALESCE(r.total, 0) AS reserved,
                   GREATEST(0, COALESCE(s.on_hand, 0) - COALESCE(s.reserved, 0)
@@ -38,8 +52,16 @@ def list_products(conn: Connection = Depends(get_conn)) -> list[dict]:
                WHERE active AND kind = 'reserve' AND product_id = p.id AND channel = c.code
              ) own ON true
            ) channel_stock ON true
+           LEFT JOIN LATERAL (
+             SELECT GREATEST(0, COALESCE(-SUM(quantity) FILTER (WHERE type = 'sale'), 0)
+                              - COALESCE(SUM(quantity) FILTER (WHERE type = 'cancel'), 0)) AS sold
+             FROM events WHERE product_id = p.id AND recorded_at >= now() - interval '7 days'
+           ) v ON true
            ORDER BY p.sku"""
     ).fetchall()
+    for row in rows:
+        row["alert"] = _alert(row)
+    return rows
 
 
 def _require_product(conn: Connection, product_id: int) -> dict:
@@ -118,7 +140,10 @@ def product_events(
            LIMIT %s""",
         (product_id, from_, from_, to, to, limit),
     ).fetchall()
-    return {"product": product, "events": events}
+    span = conn.execute(
+        "SELECT min(recorded_at) AS first, max(recorded_at) AS last FROM events WHERE product_id = %s", (product_id,),
+    ).fetchone()
+    return {"product": product, "events": events, "first_recorded_at": span["first"], "last_recorded_at": span["last"]}
 
 
 @router.get("/{product_id}/stock")

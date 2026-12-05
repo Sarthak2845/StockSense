@@ -56,6 +56,20 @@ details summary { cursor: pointer; min-height: 2.75rem; padding-top: 0.65rem; }
 #ask-answers { margin: 0; padding: 0; list-style: none; }
 #ask-answers a { color: var(--accent); }
 .source-detail { margin: 0.75rem 0 0; color: var(--muted); }
+.alerts { border: 2px solid var(--ink); background: var(--warning); padding: 0.25rem 1rem 0.75rem; margin-bottom: 1rem; }
+.alerts h2 { margin-top: 0.5rem; font-size: 1.1rem; }
+.alerts ul { margin: 0; padding-left: 1.25rem; }
+.time-travel { border: 2px solid var(--ink); background: var(--surface); padding: 0.25rem 1rem 1rem; margin-bottom: 1rem; }
+.time-travel h3 { margin: 0.75rem 0; }
+.time-travel input[type="range"] { padding: 0; accent-color: var(--accent); }
+.travel-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin-top: 0.75rem; }
+.travel-controls input { width: auto; }
+.travel-result { font-size: 1.1rem; font-weight: 700; margin-bottom: 0; }
+.stats { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem; }
+.stat { border: 2px solid var(--ink); background: var(--surface); padding: 0.6rem 0.9rem; min-width: 9rem; }
+.stat strong { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.badge { display: inline-block; border: 1px solid var(--ink); padding: 0 0.4rem; font-size: var(--size-small); margin-left: 0.4rem; }
+.drift-numbers { font-variant-numeric: tabular-nums; }
 @media (max-width: 38rem) {
   .shell { width: calc(100% - 1rem); }
   main { padding-top: 1.25rem; }
