@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 import auth
 import db
-from routes import ask, conflicts, live, products, suggestions, whatif
+from routes import analytics, ask, conflicts, drifts, live, offers, products, suggestions, whatif
 
 
 @asynccontextmanager
@@ -30,6 +30,9 @@ app.include_router(live.router)
 app.include_router(suggestions.router)
 app.include_router(whatif.router)
 app.include_router(ask.router)
+app.include_router(drifts.router)
+app.include_router(analytics.router)
+app.include_router(offers.router)
 
 
 @app.get("/health", tags=["meta"])

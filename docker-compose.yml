@@ -10,6 +10,7 @@ services:
       POSTGRES_USER: ${PG_USER:-stocksense}
       POSTGRES_PASSWORD: ${PG_PASS:?set PG_PASS in .env}
       SEED_DATA: ${SEED_DATA:-true}
+      DEMO_DATA: ${DEMO_DATA:-false}
       RAG_READER_PASSWORD: ${RAG_READER_PASSWORD:-}
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -112,6 +113,7 @@ services:
       RAG_CHAT_API_KEY: ${RAG_CHAT_API_KEY:-}
       RAG_OLLAMA_URL: ${RAG_OLLAMA_URL:-}
       RAG_OLLAMA_MODEL: ${RAG_OLLAMA_MODEL:-}
+      CHANNEL_SIM_URL: http://channels:8010
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
@@ -154,6 +156,20 @@ services:
     environment:
       DATABASE_URL: *database_url
       CHANNEL_SIM_URL: http://channels:8010
+    depends_on:
+      api: { condition: service_healthy }
+      channels: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Reconciliation (FR-5.1): checks every channel at startup, then every RECONCILE_INTERVAL_SEC.
+  reconcile:
+    image: stocksense-api:local
+    pull_policy: never
+    command: ["python", "-m", "reconcile"]
+    environment:
+      DATABASE_URL: *database_url
+      CHANNEL_SIM_URL: http://channels:8010
+      RECONCILE_INTERVAL_SEC: ${RECONCILE_INTERVAL_SEC:-86400}
     depends_on:
       api: { condition: service_healthy }
       channels: { condition: service_healthy }
