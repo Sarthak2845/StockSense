@@ -67,3 +67,68 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: pytest
+
+  inventory-gates:
+    name: inventory-gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r api/requirements.txt -r processor/requirements.txt
+      - name: Start isolated test stack
+        run: |
+          cp .env.example .env
+          docker compose up --build -d --wait
+      - name: Run database integration tests
+        env:
+          TEST_DATABASE_URL: postgresql://stocksense:change-me-postgres@127.0.0.1:5432/postgres
+        run: |
+          python -m pytest -q api/tests
+          python -m pytest -q processor/tests
+      - name: Verify crash recovery, last-unit races and live channel updates
+        run: |
+          set -o pipefail
+          python simulators/phase1_gate.py --crash --count 1000 --duplicates 0.2 --rate 60 | tee crash-gate.txt
+          python simulators/race_gate.py | tee race-gate.txt
+          python simulators/live_gate.py | tee live-gate.txt
+          python simulators/suggestion_gate.py | tee suggestion-gate.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inventory-gate-results
+          path: '*-gate.txt'
+      - run: docker compose logs --tail=50
+        if: failure()
+      - run: docker compose down -v
+        if: always()
+
+  rag-gates:
+    name: rag-gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start PostgreSQL with pgvector, API and the CPU embedding service
+        run: |
+          cp .env.example .env
+          docker compose --profile rag up --build -d --wait api rag-embedder
+      - name: Index real embeddings and score the 10 questions
+        run: |
+          set -o pipefail
+          docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U stocksense -d stocksense -f /db/rag_eval.sql
+          docker compose exec -T api python -m intelligence.rag_index --once
+          docker compose exec -T api python -m intelligence.rag_index --once 2>&1 | tee rag-reindex.txt
+          grep 'Indexed 0 changed RAG records' rag-reindex.txt
+          docker compose exec -T api python -m intelligence.rag_eval | tee rag-eval.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rag-gate-results
+          path: 'rag-*.txt'
+      - run: docker compose --profile rag logs --tail=60
+        if: failure()
+      - run: docker compose --profile rag down -v
+        if: always()

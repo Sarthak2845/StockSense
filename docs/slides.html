@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StockSense • Project presentation</title>
+  <style>
+    :root { --ink: #101a31; --paper: #f4f6fa; --blue: #2244af; --muted: #4b5a76; --rule: #aebbd0; --pale: #dfebff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--paper); font: 1.1rem/1.45 system-ui, sans-serif; }
+    a { color: var(--blue); }
+    header, footer { padding: 1rem 5vw; display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+    header { justify-content: space-between; border-bottom: 1px solid var(--rule); font-weight: 700; }
+    h1 { font-size: clamp(2.5rem, 7vw, 6.4rem); line-height: 1; max-width: 17ch; margin: 0 0 0.5em; }
+    p { max-width: 54ch; margin: 0.4em 0 1.1em; }
+    .statement { font-size: clamp(1.2rem, 3vw, 2.2rem); color: var(--muted); }
+    main { width: min(90vw, 80rem); margin: 0 auto; }
+    section { min-height: 70vh; padding: 6vh 0 4vh; }
+    section[hidden] { display: none; }
+    ol, ul { padding-left: 1.6em; }
+    li { margin-bottom: 0.5em; }
+    .flow { display: flex; flex-wrap: wrap; gap: 0.5em 1.4em; padding: 0; list-style: none; }
+    .flow li { border-top: 3px solid var(--blue); background: var(--pale); padding: 0.8em; font-weight: 700; flex: 1 1 8em; }
+    table { border-collapse: collapse; width: min(100%, 42rem); text-align: left; font-variant-numeric: tabular-nums; }
+    th, td { padding: 0.55rem; border-bottom: 1px solid var(--rule); }
+    footer { border-top: 1px solid var(--rule); }
+    button { min-height: 2.75rem; padding-inline: 1rem; border: 1px solid var(--blue); background: var(--paper); color: var(--blue); font: inherit; }
+    button:enabled { cursor: pointer; }
+    button:disabled { color: var(--muted); border-color: var(--rule); }
+    :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+    @media print {
+      header, footer { display: none; }
+      main { width: 100%; }
+      section, section[hidden] { display: block; min-height: 85vh; page-break-after: always; }
+      h1 { font-size: 3.5rem; }
+    }
+  </style>
+</head>
+<body>
+  <header><span>StockSense</span><a href="report.md">Project report</a></header>
+  <main aria-label="Presentation slides">
+    <section>
+      <h1>StockSense</h1>
+      <p class="statement">One inventory ledger for four sales channels.</p>
+      <p>Amazon, Flipkart, a website, and a shop counter can all offer the same physical item. StockSense records who keeps the final unit and why.</p>
+    </section>
+    <section>
+      <h1>One unit. Four attempts.</h1>
+      <p class="statement">Keep stock nonnegative and explain each cancellation.</p>
+      <ul>
+        <li>Accept signed requests from the channels.</li>
+        <li>Choose the order that can keep the scarce stock.</li>
+        <li>Send the revised balance to the storefronts and the seller.</li>
+      </ul>
+    </section>
+    <section>
+      <h1>The ledger is the source of truth</h1>
+      <ol class="flow">
+        <li>Signed webhooks</li><li>Intake and broker</li><li>Processor workers</li><li>PostgreSQL ledger</li>
+      </ol>
+      <p>One database transaction appends events, updates stock, and records conflicts. Workers acknowledge messages after the commit.</p>
+      <p>After commit, the real-time dashboard reloads the relevant view and the notifier delivers stock to each simulator.</p>
+    </section>
+    <section>
+      <h1>Reservations can reduce cancellations</h1>
+      <p>Five simulated days of the same order attempts. An owner reviews the underlying conflicts and estimated savings before approving a rule.</p>
+      <table>
+        <thead><tr><th>Replay policy</th><th>Cancellations</th><th>Lost margin</th></tr></thead>
+        <tbody><tr><td>Baseline</td><td>10</td><td>₹500</td></tr><tr><td>Reserve two units for Amazon</td><td>5</td><td>₹50</td></tr></tbody>
+      </table>
+    </section>
+    <section>
+      <h1>Inventory can be audited</h1>
+      <p class="statement">The snapshot should always equal the sum of signed events.</p>
+      <p>Intake tests cover request signatures, normalization, and duplicates. Database tests exercise inventory locks, append-only events, owner permissions, and allocation approval.</p>
+      <p>The end-to-end gates measure worker crash recovery, 200 races across two replicas, and delivery latency.</p>
+    </section>
+    <section>
+      <h1>Inspect the decision</h1>
+      <p class="statement">Open a product timeline, select a conflict, and audit the scores that led to the cancellation.</p>
+      <p>The current implementation uses simulated marketplaces. Reconciliation, load benchmarks, and cited retrieval answers are tracked in the project plan.</p>
+      <p><a href="../PROJECT_IMPLEMENTATION.md">Architecture and implementation</a> · <a href="demo-script.md">Demo walkthrough</a></p>
+    </section>
+  </main>
+  <footer hidden id="controls">
+    <button id="previous" type="button">Previous</button>
+    <span id="position" aria-live="polite"></span>
+    <button id="next" type="button">Next</button>
+  </footer>
+  <script>
+    const slides = [...document.querySelectorAll("main section")];
+    const controls = document.getElementById("controls");
+    const previous = document.getElementById("previous");
+    const next = document.getElementById("next");
+    const position = document.getElementById("position");
+    let current = 0;
+    function show(index) {
+      current = Math.min(Math.max(index, 0), slides.length - 1);
+      slides.forEach((slide, i) => { slide.hidden = i !== current; });
+      position.textContent = "Slide " + (current + 1) + " of " + slides.length;
+      previous.disabled = current === 0;
+      next.disabled = current === slides.length - 1;
+      window.scrollTo(0, 0);
+    }
+    previous.onclick = () => show(current - 1);
+    next.onclick = () => show(current + 1);
+    window.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowLeft") show(current - 1);
+      else if (event.key === "ArrowRight") show(current + 1);
+    });
+    controls.hidden = false;
+    show(0);
+  </script>
+</body>
+</html>

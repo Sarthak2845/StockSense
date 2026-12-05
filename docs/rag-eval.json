@@ -1,0 +1,12 @@
+[
+  {"question":"Why was order WEB-4521 cancelled?","language":"en","contains":"higher cancellation penalty","sources":["conflict:eval"]},
+  {"question":"WEB-4521 ऑर्डर क्यों रद्द हुआ?","language":"hi","contains":"रद्द","sources":["conflict:eval"]},
+  {"question":"WEB-4521 ऑर्डर का रद्द झाली?","language":"mr","contains":"रद्द झाली","sources":["conflict:eval"]},
+  {"question":"How much stock is left for RAG-EVAL-KIT?","language":"en","contains":"3 units","sources":["event:rag-eval-reversal"],"mode":"sql"},
+  {"question":"How many conflicts were recorded for RAG-EVAL-KIT?","language":"en","contains":"Recorded conflicts: 1.","sources":["conflict:eval"],"mode":"sql"},
+  {"question":"How much margin was lost on RAG-EVAL-KIT?","language":"en","contains":"INR 40.00","sources":["conflict:eval"],"mode":"sql"},
+  {"question":"What stock drift was detected for RAG-EVAL-KIT on Flipkart?","language":"en","contains":"5 marketplace units versus 3","sources":["drift:eval"]},
+  {"question":"When was RAG-EVAL-KIT restocked?","language":"en","contains":"restock of +4 units","sources":["event:rag-eval-open"]},
+  {"question":"What is the Flipkart seller policy for buyer returns and undelivered shipments?","language":"en","contains":"buyer returns","sources":["policy:flipkart-returns"]},
+  {"question":"What is the gravitational constant of Jupiter?","language":"en","contains":"I don't know.","sources":[],"mode":"unknown"}
+]

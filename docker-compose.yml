@@ -1,0 +1,219 @@
+# StockSense local inventory stack.
+# Host ports bind to 127.0.0.1 so the dev stack is not exposed on the LAN.
+# Passwords are embedded in connection URLs below: keep them URL-safe (no @ : / # ?).
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${PG_DB:-stocksense}
+      POSTGRES_USER: ${PG_USER:-stocksense}
+      POSTGRES_PASSWORD: ${PG_PASS:?set PG_PASS in .env}
+      SEED_DATA: ${SEED_DATA:-true}
+      DEMO_DATA: ${DEMO_DATA:-false}
+      RAG_READER_PASSWORD: ${RAG_READER_PASSWORD:-}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db:/db:ro
+      - ./db/initdb.sh:/docker-entrypoint-initdb.d/00_initdb.sh:ro
+    ports:
+      - "127.0.0.1:${PG_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4
+    command: ["redis-server", "--requirepass", "${REDIS_PASS:?set REDIS_PASS in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASS}
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    hostname: rabbitmq          # RabbitMQ stores data per node name; keep it fixed
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-stocksense}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:?set RABBITMQ_PASS in .env}
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq   # durable queues survive container restarts
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:15672:15672"        # management UI for the demo
+    healthcheck:
+      # Not `rabbitmq-diagnostics ping`: healthchecks run as root with HOME=/var/lib/rabbitmq,
+      # so on a fresh volume the CLI can create a root-owned .erlang.cookie before the broker
+      # does, and the broker (user rabbitmq) then crashes with eacces. The AMQP port only opens
+      # once the broker is up, so a TCP check is enough and touches no files.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5672"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  # Webhook intake: HMAC check, normalise, Redis duplicate check, publish with confirms.
+  intake:
+    build:
+      context: .
+      dockerfile: intake/Dockerfile
+    environment:
+      REDIS_URL: redis://:${REDIS_PASS}@redis:6379
+      AMQP_URL: amqp://${RABBITMQ_USER:-stocksense}:${RABBITMQ_PASS}@rabbitmq:5672
+      WEBHOOK_SECRET_AMAZON: ${WEBHOOK_SECRET_AMAZON:?set WEBHOOK_SECRET_AMAZON in .env}
+      WEBHOOK_SECRET_FLIPKART: ${WEBHOOK_SECRET_FLIPKART:?set WEBHOOK_SECRET_FLIPKART in .env}
+      WEBHOOK_SECRET_WEBSITE: ${WEBHOOK_SECRET_WEBSITE:?set WEBHOOK_SECRET_WEBSITE in .env}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+    ports:
+      - "127.0.0.1:${INTAKE_PORT:-8080}:3000"
+    depends_on:
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Event processor: applies each event exactly once, acks after commit.
+  processor:
+    build:
+      context: .
+      dockerfile: processor/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://${PG_USER:-stocksense}:${PG_PASS}@postgres:5432/${PG_DB:-stocksense}
+      AMQP_URL: amqp://${RABBITMQ_USER:-stocksense}:${RABBITMQ_PASS}@rabbitmq:5672
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    deploy:
+      replicas: 2
+    restart: unless-stopped
+
+  # Dashboard and API.
+  api:
+    image: stocksense-api:local
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    environment:
+      DATABASE_URL: &database_url postgresql://${PG_USER:-stocksense}:${PG_PASS}@postgres:5432/${PG_DB:-stocksense}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      DASHBOARD_OWNER_USER: ${DASHBOARD_OWNER_USER:-owner}
+      DASHBOARD_OWNER_PASSWORD: ${DASHBOARD_OWNER_PASSWORD:-}
+      DASHBOARD_STAFF_USER: ${DASHBOARD_STAFF_USER:-staff}
+      DASHBOARD_STAFF_PASSWORD: ${DASHBOARD_STAFF_PASSWORD:-}
+      RAG_DATABASE_URL: postgresql://stocksense_rag_reader:${RAG_READER_PASSWORD:-}@postgres:5432/${PG_DB:-stocksense}
+      RAG_EMBEDDING_URL: http://rag-embedder:8011
+      RAG_CHAT_URL: ${RAG_CHAT_URL:-}
+      RAG_CHAT_MODEL: ${RAG_CHAT_MODEL:-}
+      RAG_CHAT_API_KEY: ${RAG_CHAT_API_KEY:-}
+      RAG_OLLAMA_URL: ${RAG_OLLAMA_URL:-}
+      RAG_OLLAMA_MODEL: ${RAG_OLLAMA_MODEL:-}
+      CHANNEL_SIM_URL: http://channels:8010
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  channels:
+    build:
+      context: .
+      dockerfile: simulators/Dockerfile
+    environment:
+      INTAKE_URL: http://intake:3000
+      CHANNEL_STOCK_DB: /data/channel-stock.sqlite3
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      WEBHOOK_SECRET_AMAZON: ${WEBHOOK_SECRET_AMAZON:?set WEBHOOK_SECRET_AMAZON in .env}
+      WEBHOOK_SECRET_FLIPKART: ${WEBHOOK_SECRET_FLIPKART:?set WEBHOOK_SECRET_FLIPKART in .env}
+      WEBHOOK_SECRET_WEBSITE: ${WEBHOOK_SECRET_WEBSITE:?set WEBHOOK_SECRET_WEBSITE in .env}
+    ports:
+      - "127.0.0.1:${CHANNEL_PORT:-8010}:8010"
+    volumes:
+      - channeldata:/data
+    depends_on:
+      intake: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  notifier:
+    image: stocksense-api:local
+    pull_policy: never
+    command: ["python", "-m", "notifier"]
+    environment:
+      DATABASE_URL: *database_url
+      CHANNEL_SIM_URL: http://channels:8010
+    depends_on:
+      api: { condition: service_healthy }
+      channels: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Reconciliation (FR-5.1): checks every channel at startup, then every RECONCILE_INTERVAL_SEC.
+  reconcile:
+    image: stocksense-api:local
+    pull_policy: never
+    command: ["python", "-m", "reconcile"]
+    environment:
+      DATABASE_URL: *database_url
+      CHANNEL_SIM_URL: http://channels:8010
+      RECONCILE_INTERVAL_SEC: ${RECONCILE_INTERVAL_SEC:-86400}
+    depends_on:
+      api: { condition: service_healthy }
+      channels: { condition: service_healthy }
+    restart: unless-stopped
+
+  suggestions:
+    image: stocksense-api:local
+    pull_policy: never
+    command: ["python", "-m", "intelligence.suggest"]
+    environment:
+      DATABASE_URL: *database_url
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  rag-embedder:
+    profiles: ["rag"]
+    build:
+      context: .
+      dockerfile: api/Dockerfile.embedder
+    volumes:
+      - ragmodels:/cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+    restart: unless-stopped
+
+  rag-index:
+    profiles: ["rag"]
+    image: stocksense-api:local
+    pull_policy: never
+    command: ["python", "-m", "intelligence.rag_index"]
+    environment:
+      DATABASE_URL: *database_url
+      RAG_EMBEDDING_URL: http://rag-embedder:8011
+    depends_on:
+      api: { condition: service_healthy }
+      rag-embedder: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  rabbitdata:
+  channeldata:
+  ragmodels:
